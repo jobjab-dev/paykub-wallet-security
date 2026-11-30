@@ -1,0 +1,14 @@
+# Threat Model — Paykub Merchant Embedded Wallet
+
+Aligned with **OWASP Top 10:2025**, **OWASP ASVS 5.0 (Levels 2 & 3)**, and **Supabase Auth Best Practices**.
+
+| # | Attack Scenario | Impact if Unmitigated | Mitigations Enforced |
+|---|---|---|---|
+| **T1** | **Gmail / Email Account Takeover** (OWASP A07) | Attacker logs into Paykub via compromised Google/Email | Login alone grants `aal1` only. All withdrawals & exports require **Supabase TOTP `aal2`** + **WebAuthn Passkey** + **48h Recovery Time-Lock** + instant Telegram alert. |
+| **T2** | **Supabase Database Compromise** (OWASP A01 / A04) | Attacker dumps Postgres tables to steal merchant funds | DB holds **ZERO private keys / seeds / shares**. Even full `service_role` DB dump yields only public addresses and wallet IDs. RLS also enforces owner + `aal2` + append-only audit logs. |
+| **T3** | **Paykub API Server Breach** (OWASP A06) | Attacker hijacks `PRIVY_POLICY_COSIGNER_PRIVATE_KEY` | In **2-of-2 Key Quorum** mode, Paykub Co-Signer alone cannot meet Privy's threshold (`2`). User Passkey/Enclave authorization is still required. |
+| **T4** | **Tier-1 `rawSign` Hash Spoofing** (OWASP A08) | Attacker sends benign `amountDecimal` alongside malicious `rawHash` draining entire BTC/TON UTXO | `parseAndVerifyUnsignedTx` requires raw unsigned `serializedHex`, recomputes `sha256` / `double_sha256` on the server, and fails closed unless it equals `rawHash` bit-for-bit. |
+| **T5** | **Cloned / Replayed WebAuthn Passkey** (ASVS 5.0 L3) | Stolen assertion replayed or cloned authenticator | Single-use challenges stored in `webauthn_challenges` bound to `context_hash` (`tx_payload_hash`) consumed atomically (`WHERE used_at IS NULL`); strict origin/`rpIdHash` check; monotonic `signCount` rollback check. |
+| **T6** | **Silent Policy Bypass / Limit Raise** (OWASP A01 / ASVS 8.3.1) | Compromised session disables 2FA or raises limit to $1M immediately | `classifyPolicyChange` applies tightening immediately, but forces any cap increase, allowlist addition (when active), or protection removal into a **24h Time-Lock** with Telegram warning. |
+| **T7** | **Paymaster Credit Drain / Concurrent Replay Race** (OWASP A04) | Attacker spams concurrent `/withdraw/execute` calls or exploits gas spikes with `$0` balance | Privy client sponsorship stays **OFF**. `/execute` atomically locks `status = 'pending_approval' -> 'executing'`, invokes `FOR UPDATE` RPC `reserve_gas_sponsorship_credit` (ignoring `credit_exempt`, enforcing `$5.00` cap), and auto-refunds on failure before TX hash. |
+| **T8** | **Cross-Chain Bridge / DEX Exploit & BIP-62 Malleability** (OWASP A08) | Malicious DEX/bridge contract drains swept funds or malleated Bitcoin witness disrupts UTXO tracking | Zero DEX routers and zero bridge contracts (`transfer()` + verified Merchant Exchange Deposit Book `sql/015` only). Bitcoin withdrawals enforce BIP-143 SegWit P2WPKH sighashes and canonical **Low-S DER** encoding. |
